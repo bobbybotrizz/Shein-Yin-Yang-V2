@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shein Yin Yang | V2 Console</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __app_id : '{}');
+        const authToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db, auth;
+        let currentUserId = 'initializing';
+        let currentUserRank = 'Guest';
+        let isAuthReady = false;
+        let holdTimer = null; // Timer for 5-second press-and-hold
+        
+        // Use an empty object initially. DOM elements will be fetched and stored inside window.onload.
+        let elements = {}; 
+
+        // Set Firebase logging level to Debug
+        setLogLevel('Debug');
+
+        // --- Core Application State & UI Update Functions ---
+        const state = {
+            currentView: 'home',
+            // Owner code is 'ishaan2016'
+            accessCodes: {
+                'IKAbros@2016': 'Developer',
+                'ishaan2016': 'Owner' 
+            },
+            contentSYY3Deleted: false,
+            ranks: [
+                { name: 'Ishaan K Amal', title: 'Owner/Website Creator' },
+                { name: 'Rishan P S', title: 'Co - Owner' },
+                { name: 'Jeron Joy', title: 'Developer' },
+                { name: 'Abel Roy', title: 'Producer/Controller' },
+            ],
+            syy3Content: "Shein Yin Maka Maka Lin Chong Hing Kong Hil Kong Maka Maka Ing Kong Ching Chong Lang Lang Inga Inga Ching Chong Hang Kong Ling Chin Maka Maka Lin Kong Hing Kong Ong You Lang Lang Lang Lang ma maka"
+        };
+        
+        // Utility to generate a click sound (satisfying request)
+        function playClickSound() {
+            try {
+                const AudioContext = window.AudioContext || window.webkitAudioContext;
+                if (!AudioContext) return; 
+
+                const audioCtx = new AudioContext();
+                const oscillator = audioCtx.createOscillator();
+                const gainNode = audioCtx.createGain();
+
+                oscillator.connect(gainNode);
+                gainNode.connect(audioCtx.destination);
+
+                oscillator.type = 'sine'; // Crisp sound
+                oscillator.frequency.setValueAtTime(880, audioCtx.currentTime); // High pitch for satisfying click
+                gainNode.gain.setValueAtTime(0.08, audioCtx.currentTime); // Low volume
+
+                oscillator.start();
+                
+                // Fade out and stop quickly
+                gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.1);
+                oscillator.stop(audioCtx.currentTime + 0.1);
+
+            } catch (e) {
+                console.error("Audio API failed:", e);
+                // Throwing the error here could break the caller function's flow, 
+                // so we use console.error and let the caller continue.
+            }
+        }
+
+
+        // Utility to display temporary messages
+        function showMessage(text, isError = false) {
+            elements.messageBox.textContent = text;
+            elements.messageBox.classList.remove('hidden', 'bg-red-800', 'bg-green-800', 'bg-yellow-800');
+            elements.messageBox.classList.add(isError ? 'bg-red-800' : 'bg-green-800');
+            setTimeout(() => { elements.messageBox.classList.add('hidden'); }, 3000);
+        }
+
+        // Custom Modal Handler (replaces confirm())
+        function showModal(title, message, confirmAction) {
+            elements.modalTitle.textContent = title;
+            elements.modalMessage.textContent = message;
+            elements.modalConfirm.onclick = () => {
+                elements.customModal.classList.add('hidden');
+                confirmAction();
+            };
+            elements.modalCancel.onclick = () => {
+                elements.customModal.classList.add('hidden');
+            };
+            elements.customModal.classList.remove('hidden');
+        }
+
+        // Switches between the application views
+        function navigate(viewName) {
+            // Robust check to ensure elements are available before attempting to change views
+            if (!elements.homeView) {
+                console.error("Navigation elements not fully initialized.");
+                return;
+            }
+            console.log(`[NAVIGATION] Switching view to: ${viewName}`);
+
+            state.currentView = viewName;
+            elements.homeView.classList.add('hidden');
+            elements.menuView.classList.add('hidden');
+            elements.contentView.classList.add('hidden');
+            elements.developerInputView.classList.add('hidden');
+
+            if (viewName === 'home') elements.homeView.classList.remove('hidden');
+            if (viewName === 'menu') {
+                elements.menuView.classList.remove('hidden');
+                renderMenu();
+            }
+            if (viewName === 'developer') elements.developerInputView.classList.remove('hidden');
+            if (viewName === 'content') elements.contentView.classList.remove('hidden');
+        }
+
+        // --- Hold-to-Delete Logic ---
+
+        function startHoldTimer(e, item) {
+            // Only allow hold if the user is 'Owner' AND the item is not 'Original'
+            if (currentUserRank !== 'Owner' || item.id === 'Original') {
+                if (currentUserRank !== 'Guest' && item.id !== 'Original') {
+                    showMessage(`SECURITY: Only the Owner can use the hold-to-delete function.`, true);
+                }
+                return; 
+            }
+            
+            e.preventDefault(); 
+            clearHoldTimer(); 
+
+            // Show visual feedback immediately
+            e.currentTarget.classList.add('bg-gray-700', 'animate-pulse');
+
+            console.log(`[SECURITY] Hold started on ${item.id}. 5-second timer initiated.`);
+
+            holdTimer = setTimeout(() => {
+                e.currentTarget.classList.remove('bg-gray-700', 'animate-pulse');
+                
+                showModal(
+                    'SECURITY ALERT: Hold Detected',
+                    `You held the button for 5 seconds. Do you want to delete or restrict access to '${item.title}'?`,
+                    () => {
+                        deleteContent(item.id); 
+                    }
+                );
+            }, 5000); 
+        }
+
+        function clearHoldTimer() {
+            if (holdTimer) {
+                clearTimeout(holdTimer);
+                holdTimer = null;
+                // Clear pulsing feedback from all menu items
+                document.querySelectorAll('#menuListContainer > div').forEach(card => {
+                    card.classList.remove('bg-gray-700', 'animate-pulse');
+                });
+            }
+        }
+        
+        // Renders the main menu based on current state and rank
+        function renderMenu() {
+            if (!isAuthReady) return;
+
+            // Conditionally show/hide the deletion instruction
+            if (elements.deletionInstruction) {
+                if (currentUserRank === 'Owner') {
+                    elements.deletionInstruction.classList.remove('hidden');
+                } else {
+                    elements.deletionInstruction.classList.add('hidden');
+                }
+            }
+
+
+            const menu = [
+                { id: 'SYY3', title: 'Shein Yin Yang 3', action: () => openContent('SYY3'), deletable: true },
+                { id: 'SYY2', title: 'Shein Yin Yang 2', action: () => openContent('SYY2'), restricted: true },
+                { id: 'Ranks', title: 'Updated Ranks', action: () => openContent('Ranks') },
+            ];
+            
+            // Add Owner Panel only for Owner rank
+            if (currentUserRank === 'Owner') {
+                menu.push({ id: 'OwnerPanel', title: 'Owner Panel (Admin)', action: () => openOwnerPanel() });
+            }
+            
+            menu.push(
+                { id: 'Anthem', title: 'Anthem For Shein Yangs', action: () => openContent('Anthem'), restricted: true },
+                { id: 'Original', title: 'Original Website', action: openOriginalWebsite }
+            );
+
+            elements.menuListContainer.innerHTML = '';
+
+            menu.forEach(item => {
+                // If SYY3 was locally deleted, skip rendering
+                if (item.id === 'SYY3' && state.contentSYY3Deleted) return;
+
+                const card = document.createElement('div');
+                card.id = `menu-item-${item.id}`;
+                // Menu item styling, ensuring it is a visible interactive element
+                card.className = "bg-gray-800 p-4 rounded-xl shadow-lg border-2 border-fuchsia-600/50 hover:border-fuchsia-400 cursor-pointer transition duration-300 active:scale-[0.98]";
+                
+                const title = document.createElement('h3');
+                title.className = "text-xl font-semibold text-cyan-400";
+                title.textContent = item.title;
+                card.appendChild(title);
+
+                const footer = document.createElement('div');
+                footer.className = "flex justify-between items-center mt-2";
+
+                // Tags for status
+                if (item.restricted) {
+                    const restrictedTag = document.createElement('span');
+                    restrictedTag.textContent = 'RESTRICTED';
+                    restrictedTag.className = 'text-xs font-mono text-red-500 bg-red-900/50 px-2 py-0.5 rounded';
+                    footer.appendChild(restrictedTag);
+                } else if (item.id === 'Ranks' || item.id === 'OwnerPanel') {
+                    const infoTag = document.createElement('span');
+                    infoTag.textContent = item.id === 'Ranks' ? 'SYSTEM DATA' : 'ADMIN CONTROL';
+                    infoTag.className = 'text-xs font-mono text-yellow-500 bg-yellow-900/50 px-2 py-0.5 rounded';
+                    footer.appendChild(infoTag);
+                // Updated visibility for the Original Website link
+                } else if (item.id === 'Original') {
+                    const linkTag = document.createElement('span');
+                    linkTag.textContent = 'EXTERNAL LINK';
+                    linkTag.className = 'text-xs font-mono text-blue-400 bg-blue-900/50 px-2 py-0.5 rounded';
+                    footer.appendChild(linkTag);
+                }
+
+                
+                // Add click listener for navigation and sound effect
+                card.onclick = (e) => {
+                    playClickSound(); // Play sound on every menu click
+                    console.log(`[CLICK] Executing action for ${item.id}`); 
+                    
+                    // Clear hold timer just in case, then execute action
+                    clearHoldTimer(); 
+                    item.action(); 
+                };
+                
+                // Add Hold-to-Delete Listeners (for Owner only)
+                if (currentUserRank === 'Owner') {
+                    // Use mousedown/touchstart for initiation
+                    card.addEventListener('mousedown', (e) => startHoldTimer(e, item));
+                    card.addEventListener('touchstart', (e) => startHoldTimer(e, item));
+
+                    // Use mouseup/touchend/mouseleave/touchcancel for clearing
+                    card.addEventListener('mouseup', clearHoldTimer);
+                    card.addEventListener('mouseleave', clearHoldTimer);
+                    card.addEventListener('touchend', clearHoldTimer);
+                    card.addEventListener('touchcancel', clearHoldTimer);
+                }
+                
+                if (footer.children.length > 0) {
+                    card.appendChild(footer);
+                }
+                elements.menuListContainer.appendChild(card);
+            });
+        }
+
+        // Handles the developer code submission
+        function submitDeveloperCode() {
+            const codeInput = document.getElementById('developerCodeInput');
+            const code = codeInput.value.trim();
+            const newRank = state.accessCodes[code];
+            
+            if (newRank) {
+                updateUserRank(newRank);
+                showMessage(`ACCESS GRANTED. You've been ranked: ${newRank}.`, false);
+                codeInput.value = '';
+                navigate('home');
+            } else {
+                showMessage("ACCESS DENIED. Invalid security key.", true);
+            }
+        }
+
+        // Opens the external link
+        function openOriginalWebsite() {
+            // Note: window.open might be blocked by browser pop-up rules if not triggered by a direct user action
+            window.open('https://Shein-Yin-Yang-Music.Vercel.app', '_blank');
+        }
+
+        // Handles content display logic
+        function openContent(contentId) {
+            elements.contentDeleteButton.classList.add('hidden');
+            const isDeveloperOrOwner = currentUserRank !== 'Guest';
+            
+            if ((contentId === 'SYY2' || contentId === 'Anthem') && !isDeveloperOrOwner) {
+                elements.contentTitle.textContent = contentId === 'SYY2' ? 'Shein Yin Yang 2' : 'Anthem For Shein Yangs';
+                elements.contentBody.innerHTML = '<p class="text-xl text-red-400 p-8">ACCESS DENIED: This Content Is Restricted. Developer/Owner rank required.</p>';
+            } else if (contentId === 'Ranks') {
+                elements.contentTitle.textContent = 'Updated Ranks';
+                renderRanksList();
+            } else if (contentId === 'SYY3') {
+                elements.contentTitle.textContent = 'Shein Yin Yang 3';
+                elements.contentBody.innerHTML = `<p class="text-white text-lg p-4 leading-relaxed">${state.syy3Content}</p>`;
+            } else if (contentId === 'Anthem') {
+                elements.contentTitle.textContent = 'Anthem For Shein Yangs';
+                elements.contentBody.innerHTML = `<p class="text-white text-lg p-4 leading-relaxed">This Content is In the Original website (Click the Original Website link to view).</p>`;
+            }
+
+            // Ensure navigation to content view always happens, even if restricted.
+            navigate('content');
+        }
+
+        function renderRanksList() {
+            let html = `<div class="p-4 space-y-4">`;
+            state.ranks.forEach(person => {
+                // Determine if the current user matches a listed Developer/Owner by name/rank (simulation)
+                const isDeveloper = person.name === 'Jeron Joy' && currentUserRank === 'Developer';
+                const isOwner = person.name === 'Ishaan K Amal' && currentUserRank === 'Owner';
+                const isUser = isDeveloper || isOwner;
+                const textColor = isUser ? 'text-green-400' : 'text-cyan-300';
+                
+                html += `
+                    <div class="bg-gray-700/50 p-4 rounded-lg border border-gray-600 shadow-md">
+                        <h4 class="text-2xl font-bold ${textColor}">${person.name}</h4>
+                        <p class="text-sm text-gray-400 mt-1">Rank: <span class="font-mono text-fuchsia-400">${person.title}</span></p>
+                        ${isUser ? `<p class="text-xs mt-2 text-green-500">Your current rank is displayed here.</p>` : ''}
+                    </div>
+                `;
+            });
+            html += `</div>`;
+            elements.contentBody.innerHTML = html;
+        }
+        
+        // Owner Panel implementation
+        function openOwnerPanel() {
+            if (currentUserRank !== 'Owner') {
+                showMessage("ACCESS DENIED. Owner privileges required.", true);
+                return;
+            }
+            elements.contentTitle.textContent = 'Owner Panel';
+            elements.contentBody.innerHTML = `
+                <div class="p-4 space-y-6">
+                    <p class="text-yellow-400 text-lg">Full access and customization capabilities enabled. Use with caution.</p>
+                    
+                    <div class="space-y-2">
+                        <h4 class="text-xl font-semibold text-white">Administration</h4>
+                        <button id="banAdminButton"
+                                class="w-full py-3 bg-red-700 hover:bg-red-600 transition rounded-lg text-white font-bold">
+                            Ban Admin/People (Simulated)
+                        </button>
+                    </div>
+
+                    <div class="space-y-2">
+                        <h4 class="text-xl font-semibold text-white">System Control</h4>
+                        <button id="shutdownButton"
+                                class="w-full py-3 bg-red-900 hover:bg-red-800 transition rounded-lg text-white font-bold border border-red-500">
+                            SHUTDOWN WEBSITE (Simulated)
+                        </button>
+                    </div>
+                </div>
+            `;
+            navigate('content');
+
+            // Attach listeners to simulated controls *after* navigation to ensure they exist in the DOM
+            document.getElementById('banAdminButton').onclick = () => {
+                playClickSound(); // Add sound
+                showModal('Confirm Ban Action', 'Are you sure you want to proceed with banning? This action is permanent and critical.', () => {
+                    showMessage('ADMIN ACTION: User ban process initiated. (Simulated)', true);
+                });
+            };
+            
+            document.getElementById('shutdownButton').onclick = () => {
+                playClickSound(); // Add sound
+                showModal('CRITICAL: Confirm System Shutdown', 'WARNING: This will take the entire website offline. Proceed?', () => {
+                    showMessage('SYSTEM OFFLINE. The website has been shut down. (Simulated)', true);
+                    // Simulate shutdown by disabling start button and showing message
+                    elements.startButton.disabled = true;
+                    elements.startButton.textContent = 'SYSTEM OFFLINE';
+                    navigate('home');
+                });
+            };
+        }
+
+        // Simulates deleting content (only for the current session/user state)
+        function deleteContent(contentId) {
+            // Re-check rank for security, although the UI hides the functionality for non-owners
+            if (currentUserRank !== 'Owner') {
+                showMessage("OPERATION FAILED: Only the Owner can delete content.", true);
+                return;
+            }
+            
+            if (contentId === 'SYY3') {
+                // In a real app, this would delete data from Firestore.
+                state.contentSYY3Deleted = true;
+                showMessage("CONTENT DELETED. 'Shein Yin Yang 3' has been removed from the menu.", false);
+                // No need to navigate, modal handles UI closure
+                renderMenu(); 
+            } else {
+                showMessage(`Deletion of ${contentId} is simulated. Only SYY3 is removable in this version.`, true);
+            }
+        }
+
+        // --- FIREBASE LOGIC ---
+
+        // Gets the Firestore document reference for the user's rank
+        function getUserRankDocRef(userId) {
+            // Path: /artifacts/{appId}/users/{userId}/app_config/rank_data
+            return doc(getFirestore(initializeApp(firebaseConfig)), 
+                       'artifacts', appId, 
+                       'users', userId, 
+                       'app_config', 'rank_data');
+        }
+
+        // Writes the new rank to Firestore (Global access)
+        async function updateUserRank(newRank) {
+            if (!currentUserId || !db) return;
+            try {
+                const rankRef = getUserRankDocRef(currentUserId);
+                // Set the rank globally (persists across sessions)
+                await setDoc(rankRef, { rank: newRank, lastUpdated: new Date().toISOString() }, { merge: true });
+                console.log(`Rank updated to ${newRank} in Firestore.`);
+            } catch (error) {
+                console.error("Error setting user rank:", error);
+            }
+        }
+
+        // Listens to real-time changes of the user's rank in Firestore
+        function listenToUserRank(userId) {
+            if (!userId || !db) return;
+            const rankRef = getUserRankDocRef(userId);
+
+            onSnapshot(rankRef, (docSnap) => {
+                let rank = 'Guest';
+                if (docSnap.exists() && docSnap.data().rank) {
+                    rank = docSnap.data().rank;
+                }
+                
+                if (currentUserRank !== rank) {
+                    currentUserRank = rank;
+                    updateUIBasedOnRank();
+                    showMessage(`Rank updated: ${currentUserRank}`, false);
+                    renderMenu(); // Re-render menu to show/hide Dev/Owner options
+                }
+            }, (error) => {
+                console.error("Error listening to user rank:", error);
+                currentUserRank = 'Guest';
+                updateUIBasedOnRank();
+            });
+        }
+
+        // Updates UI elements based on the current user rank
+        function updateUIBasedOnRank() {
+            elements.developerRankIndicator.textContent = `Rank: ${currentUserRank}`;
+            elements.developerRankIndicator.className = 'font-mono'; // Reset classes
+            
+            if (currentUserRank === 'Owner') {
+                elements.developerRankIndicator.classList.add('text-yellow-400', 'neon-text-owner');
+            } else if (currentUserRank === 'Developer') {
+                elements.developerRankIndicator.classList.add('text-green-400', 'neon-text-dev');
+            } else {
+                elements.developerRankIndicator.classList.add('text-gray-500');
+            }
+        }
+
+        // --- INITIALIZATION ---
+        
+        async function initializeFirebase() {
+            try {
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                if (authToken) {
+                    await signInWithCustomToken(auth, authToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        currentUserId = user.uid;
+                        isAuthReady = true;
+                        
+                        elements.authStatusDisplay.textContent = 'STATUS: ONLINE';
+                        elements.authStatusDisplay.classList.remove('text-red-500');
+                        elements.authStatusDisplay.classList.add('text-green-400');
+                        elements.userIdDisplay.textContent = `UID: ${currentUserId}`;
+
+                        listenToUserRank(currentUserId);
+                    } else {
+                        currentUserId = null;
+                        isAuthReady = false;
+                        currentUserRank = 'Guest';
+                        updateUIBasedOnRank();
+                        elements.authStatusDisplay.textContent = 'STATUS: OFFLINE';
+                        elements.authStatusDisplay.classList.remove('text-green-400');
+                        elements.authStatusDisplay.classList.add('text-red-500');
+                    }
+                });
+
+            } catch (error) {
+                console.error("Firebase initialization failed:", error);
+                showMessage(`System Error: Could not connect to database. ${error.message}`, true);
+                isAuthReady = true; 
+            }
+        }
+
+        // Attach event listeners and set up initial state
+        window.onload = function () {
+            // Robustly fetch all necessary DOM elements inside onload
+            elements = {
+                mainContainer: document.getElementById('mainContainer'),
+                homeView: document.getElementById('homeView'),
+                menuView: document.getElementById('menuView'),
+                contentView: document.getElementById('contentView'),
+                developerInputView: document.getElementById('developerInputView'),
+                developerRankIndicator: document.getElementById('developerRankIndicator'),
+                startButton: document.getElementById('startButton'),
+                messageBox: document.getElementById('messageBox'),
+                contentTitle: document.getElementById('contentTitle'),
+                contentBody: document.getElementById('contentBody'),
+                contentDeleteButton: document.getElementById('contentDeleteButton'),
+                menuListContainer: document.getElementById('menuListContainer'),
+                authStatusDisplay: document.getElementById('authStatusDisplay'),
+                userIdDisplay: document.getElementById('userIdDisplay'),
+                customModal: document.getElementById('customModal'),
+                modalTitle: document.getElementById('modalTitle'),
+                modalMessage: document.getElementById('modalMessage'),
+                modalConfirm: document.getElementById('modalConfirm'),
+                modalCancel: document.getElementById('modalCancel'),
+                deletionInstruction: document.getElementById('deletionInstruction'),
+            };
+
+            initializeFirebase();
+
+            // Home View Button Handlers
+            elements.startButton.onclick = () => {
+                // Use try/catch to ensure navigation works even if playClickSound fails
+                try {
+                    playClickSound(); 
+                } catch (e) {
+                    console.warn("Could not play click sound, proceeding with navigation:", e);
+                }
+                navigate('menu');
+            };
+            document.getElementById('openDevInput').onclick = () => {
+                playClickSound(); // Add sound to Dev Code button
+                navigate('developer');
+            };
+
+            // Developer Input Handlers
+            document.getElementById('submitDevCode').onclick = () => {
+                playClickSound();
+                submitDeveloperCode();
+            };
+            document.getElementById('developerInputBackButton').onclick = () => {
+                playClickSound();
+                navigate('home');
+            };
+            document.getElementById('developerCodeInput').addEventListener('keypress', function(e) {
+                if (e.key === 'Enter') {
+                    playClickSound();
+                    submitDeveloperCode();
+                }
+            });
+
+            // Content View Back Button
+            elements.contentBackButton = document.getElementById('contentBackButton');
+            if (elements.contentBackButton) {
+                elements.contentBackButton.onclick = () => {
+                    playClickSound();
+                    navigate('menu');
+                };
+            }
+
+
+            // Attach listener to clear timer if user interacts outside a menu card (to prevent false triggers)
+            document.addEventListener('mouseup', clearHoldTimer);
+            document.addEventListener('touchend', clearHoldTimer);
+            document.addEventListener('touchcancel', clearHoldTimer);
+            
+            // Initial view
+            navigate('home');
+        };
+    </script>
+    <style>
+        /* Custom styles for the futuristic/neon glow effect */
+        .neon-text {
+            text-shadow: 0 0 7px #0ff, 0 0 10px #0ff, 0 0 21px #0ff;
+        }
+        .neon-text-dev {
+            text-shadow: 0 0 5px #0f0, 0 0 10px #0f0, 0 0 15px #0f0;
+        }
+        .neon-text-owner {
+            text-shadow: 0 0 5px #ff0, 0 0 10px #ff0, 0 0 15px #ff0;
+        }
+        .neon-button {
+            box-shadow: 0 0 5px #f0f, 0 0 20px #f0f;
+            transition: all 0.3s ease;
+        }
+        .neon-button:hover {
+            box-shadow: 0 0 10px #f0f, 0 0 40px #f0f;
+            transform: scale(1.02);
+        }
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 min-h-screen flex flex-col p-4 text-white">
+
+    <!-- Custom Modal for Confirmation (replacing confirm()) -->
+    <div id="customModal" class="fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center p-4 z-50 hidden">
+        <div class="bg-gray-800 p-6 rounded-xl shadow-2xl border border-fuchsia-600 w-full max-w-sm">
+            <h3 id="modalTitle" class="text-2xl font-bold text-red-400 mb-4">Confirmation</h3>
+            <p id="modalMessage" class="text-gray-300 mb-6">Are you sure you want to proceed?</p>
+            <div class="flex justify-end space-x-4">
+                <button id="modalCancel" class="py-2 px-4 bg-gray-600 hover:bg-gray-500 rounded-lg transition">Cancel</button>
+                <button id="modalConfirm" class="py-2 px-4 bg-red-700 hover:bg-red-600 rounded-lg font-bold transition">Confirm</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Header / Status Bar (Always Visible) -->
+    <header class="flex justify-between items-center p-2 bg-gray-800/70 rounded-lg shadow-xl mb-4">
+        <button id="openDevInput" class="text-xs font-mono text-gray-400 hover:text-cyan-400 transition flex items-center p-1 rounded">
+            <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"></path></svg>
+            Developer Code
+        </button>
+        <div class="text-right text-xs space-y-0.5 font-mono">
+            <span id="authStatusDisplay" class="text-red-500">STATUS: INITIALIZING</span><br>
+            <span id="developerRankIndicator" class="font-mono text-gray-500">Rank: Guest</span>
+        </div>
+    </header>
+    
+    <!-- Unique User ID Display (MANDATORY for multi-user apps) -->
+    <div class="text-center mb-4 text-xs text-gray-600 font-mono overflow-auto">
+        <span id="userIdDisplay">UID: fetching...</span>
+    </div>
+
+    <!-- Main Content Container -->
+    <main id="mainContainer" class="flex-grow flex items-center justify-center p-2">
+
+        <!-- Home View -->
+        <div id="homeView" class="text-center w-full max-w-sm mx-auto">
+            <h1 class="text-5xl md:text-6xl font-extrabold tracking-widest uppercase mb-12 text-cyan-400 neon-text">
+                Shein
+                <span class="text-white mx-2">&lt;/&gt;</span>
+                Yin Yang
+            </h1>
+            <button id="startButton"
+                    class="neon-button
+                           w-full
+                           py-4
+                           text-xl
+                           font-bold
+                           uppercase
+                           rounded-xl
+                           bg-fuchsia-600
+                           text-white
+                           border-2
+                           border-fuchsia-400
+                           hover:bg-fuchsia-500
+                           active:bg-fuchsia-700
+                           focus:outline-none focus:ring-4 focus:ring-fuchsia-300">
+                Start Protocol
+            </button>
+        </div>
+
+        <!-- Developer Input View -->
+        <div id="developerInputView" class="hidden w-full max-w-sm mx-auto bg-gray-800 p-6 rounded-xl shadow-2xl border border-gray-700">
+            <h2 class="text-2xl font-bold text-cyan-400 mb-4">Access Panel</h2>
+            <p class="text-gray-400 mb-4">Enter the confidential access code (Dev or Owner).</p>
+            <input type="password" id="developerCodeInput" placeholder="Enter Code Here"
+                   class="w-full p-3 mb-4 rounded-lg bg-gray-900 border border-fuchsia-500 text-white focus:ring-2 focus:ring-fuchsia-400 focus:border-fuchsia-400">
+            <div class="flex space-x-4">
+                <button id="developerInputBackButton"
+                        class="flex-1 py-3 text-lg font-bold rounded-lg bg-gray-600 hover:bg-gray-500 transition">
+                    Back
+                </button>
+                <button id="submitDevCode"
+                        class="flex-1 py-3 text-lg font-bold rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 transition">
+                    Authenticate
+                </button>
+            </div>
+        </div>
+
+        <!-- Main Menu View -->
+        <div id="menuView" class="hidden w-full max-w-md mx-auto space-y-4">
+            <h2 class="text-3xl font-bold text-center text-cyan-400 mb-6 neon-text">System Menu</h2>
+            <!-- Instruction visible only to Owner -->
+            <p id="deletionInstruction" class="text-xs text-center text-red-400 mb-4 hidden">
+                (Hold a content button for 5s to trigger deletion - Owner Rank Only)
+            </p>
+            <div id="menuListContainer" class="space-y-4">
+                <!-- Menu items will be rendered here by JavaScript -->
+            </div>
+        </div>
+
+        <!-- Content View (Single Box for all content) -->
+        <div id="contentView" class="hidden w-full max-w-lg mx-auto bg-gray-800 p-6 rounded-xl shadow-2xl border border-gray-700">
+            <div class="flex justify-between items-start mb-4">
+                <h2 id="contentTitle" class="text-3xl font-bold text-cyan-400">Content Title</h2>
+                <button id="contentBackButton" class="text-sm font-bold text-white bg-fuchsia-600 px-3 py-1 rounded hover:bg-fuchsia-500 transition w-auto">
+                    < Back to Menu
+                </button>
+            </div>
+            <div id="contentBody" class="bg-gray-900 p-4 rounded-lg min-h-[150px] overflow-auto border border-gray-700">
+                <!-- Content will be rendered here -->
+            </div>
+        </div>
+
+    </main>
+    
+    <!-- Message Box (replaces alert/confirm) -->
+    <div id="messageBox"
+         class="fixed bottom-0 left-0 right-0 m-4 p-4 text-center rounded-lg shadow-xl font-mono text-white transition duration-300 hidden z-40">
+        <!-- Messages appear here -->
+    </div>
+
+</body>
+</html>
+
